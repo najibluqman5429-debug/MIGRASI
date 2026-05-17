@@ -1,0 +1,8 @@
+{
+  "name": "SERQI - Sistem E-Rekod Quran Iqra",
+  "description": "Sistem pengurusan rekod bacaan Al-Quran dan Iqra yang moden dengan analisis KPI Khatam.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
