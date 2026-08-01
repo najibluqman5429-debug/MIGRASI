@@ -1,171 +1,971 @@
-import { useState } from 'react';
-import { FileText, Printer, Search, Download, CheckCircle2, AlertTriangle, Calendar } from 'lucide-react';
-import { Student, ReadingRecord } from '../types';
-import { cn, formatDate } from '../lib/utils';
-import { motion } from 'motion/react';
+
+import React, { useState, useMemo, useRef } from 'react';
+import { 
+  Search, Calendar, Layers, Hash as HashIcon, LayoutGrid, X, Loader2, Printer, Download, Eye
+} from 'lucide-react';
+import { jsPDF } from 'jspdf';
+import html2canvas from 'html2canvas';
+import * as XLSX from 'xlsx';
+import { ReadingRecord, Student, ClassOption } from '../types';
+import { forceId } from '../utils';
 
 interface ReportsProps {
-  students: Student[];
   records: ReadingRecord[];
+  students: Student[];
+  availableClasses: ClassOption[];
+  logoUrl?: string;
+  isDarkMode?: boolean;
 }
 
-export default function Reports({ students, records }: ReportsProps) {
+interface PreviewData {
+  students: Student[];
+  mode: 'MONTH' | 'YEAR' | 'DATA_BACAAN';
+  month: string;
+}
+
+const Reports: React.FC<ReportsProps> = ({ records, students, availableClasses, logoUrl, isDarkMode }) => {
+  const [reportType, setReportType] = useState<'SLIP' | 'DATA_BACAAN'>('SLIP');
+  const [selectedClassId, setSelectedClassId] = useState('');
+  const [selectedMonth, setSelectedMonth] = useState(new Date().toISOString().slice(0, 7)); 
   const [searchTerm, setSearchTerm] = useState('');
-  const [selectedClass, setSelectedClass] = useState('Semua');
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generationProgress, setGenerationProgress] = useState('');
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [previewData, setPreviewData] = useState<PreviewData | null>(null);
+  
+  const filteredStudentsInClass = useMemo(() => {
+    if (!selectedClassId) return [];
+    const className = availableClasses.find(c => c.id === selectedClassId)?.name;
+    return students.filter(s => s.KELAS === className && (s.STATUS_MURID || 'AKTIF') === 'AKTIF')
+      .filter(s => !searchTerm || s.NAMA_MURID.toLowerCase().includes(searchTerm.toLowerCase()) || s.ID_MURID.toLowerCase().includes(searchTerm.toLowerCase()))
+      .sort((a, b) => a.NAMA_MURID.localeCompare(b.NAMA_MURID));
+  }, [students, selectedClassId, searchTerm, availableClasses]);
 
-  const classes = ['Semua', ...Array.from(new Set(students.map(s => s.class)))];
+  const toggleStudentSelection = (id: string) => {
+    setSelectedStudentIds((prev: string[]) => 
+      prev.includes(id) ? prev.filter((sid: string) => sid !== id) : [...prev, id]
+    );
+  };
 
-  const filteredStudents = students.filter(s => {
-    const matchesSearch = s.name.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesClass = selectedClass === 'Semua' || s.class === selectedClass;
-    return matchesSearch && matchesClass;
-  });
+  const toggleSelectAll = () => {
+    if (selectedStudentIds.length === filteredStudentsInClass.length) {
+      setSelectedStudentIds([]);
+    } else {
+      setSelectedStudentIds(filteredStudentsInClass.map((s: Student) => s.ID_MURID));
+    }
+  };
 
-  const generatePDF = (student: Student) => {
-    const studentRecords = records.filter(r => r.studentId === student.id).sort((a, b) => b.timestamp - a.timestamp);
-    const lastRecord = studentRecords[0];
+  const openPreview = (studentId: string | 'BATCH' | 'ALL_CLASSES', mode: 'MONTH' | 'YEAR' | 'DATA_BACAAN') => {
+    let targetStudents: Student[] = [];
+    
+    if (mode === 'DATA_BACAAN') {
+      if (studentId === 'ALL_CLASSES') {
+        targetStudents = students.filter(s => (s.STATUS_MURID || 'AKTIF') === 'AKTIF')
+          .sort((a, b) => a.KELAS.localeCompare(b.KELAS) || a.NAMA_MURID.localeCompare(b.NAMA_MURID));
+      } else {
+        targetStudents = filteredStudentsInClass;
+      }
+    } else if (studentId === 'BATCH') {
+      targetStudents = filteredStudentsInClass.filter((s: Student) => selectedStudentIds.includes(s.ID_MURID));
+      if (targetStudents.length === 0) {
+        alert("Sila pilih sekurang-kurangnya satu murid untuk cetakan pukal.");
+        return;
+      }
+    } else {
+      const student = students.find((s: Student) => s.ID_MURID === studentId);
+      if (student) targetStudents = [student];
+    }
 
-    // Simple implementation using print view for now (in a real app we'd use html2pdf.js)
-    const content = `
-      <div id="report-content" style="padding: 40px; font-family: sans-serif; color: #1a1a1a;">
-        <div style="display: flex; justify-between; align-items: start; border-bottom: 2px solid #10b981; padding-bottom: 20px;">
-          <div>
-            <h1 style="margin: 0; font-size: 32px; font-weight: 800;">SLIP PRESTASI SERQI</h1>
-            <p style="margin: 5px 0; color: #666; font-weight: 600;">Sistem E-Rekod Quran Iqra</p>
+    if (targetStudents.length === 0) return;
+
+    setPreviewData({
+      students: targetStudents,
+      mode,
+      month: selectedMonth
+    });
+  };
+
+  const downloadBatchPDF = async (studentId: string | 'BATCH' | 'ALL_CLASSES', mode: 'MONTH' | 'YEAR' | 'DATA_BACAAN') => {
+    let targetStudents: Student[] = [];
+    
+    if (mode === 'DATA_BACAAN') {
+      if (studentId === 'ALL_CLASSES') {
+        targetStudents = students.filter(s => (s.STATUS_MURID || 'AKTIF') === 'AKTIF')
+          .sort((a, b) => a.KELAS.localeCompare(b.KELAS) || a.NAMA_MURID.localeCompare(b.NAMA_MURID));
+      } else {
+        targetStudents = filteredStudentsInClass;
+      }
+    } else if (studentId === 'BATCH') {
+      targetStudents = filteredStudentsInClass.filter((s: Student) => selectedStudentIds.includes(s.ID_MURID));
+      if (targetStudents.length === 0) {
+        alert("Sila pilih sekurang-kurangnya satu murid untuk cetakan pukal.");
+        return;
+      }
+    }
+
+    if (targetStudents.length === 0) return;
+
+    setIsGenerating(true);
+    setGenerationProgress("Menyediakan senarai data...");
+    
+    try {
+      // Filter out targetStudents that have no records for the selected period if not DATA_BACAAN
+      let activeStudents: Student[] = [];
+      if (mode === 'DATA_BACAAN') {
+        activeStudents = targetStudents;
+      } else {
+        if (mode === 'MONTH') {
+          activeStudents = targetStudents.filter(s => 
+            records.some((r: ReadingRecord) => forceId(r.studentId) === forceId(s.ID_MURID) && r.timestamp.startsWith(selectedMonth))
+          );
+        } else {
+          const currentYearStr = new Date().getFullYear().toString();
+          activeStudents = targetStudents.filter(s => 
+            records.some((r: ReadingRecord) => forceId(r.studentId) === forceId(s.ID_MURID) && r.timestamp.startsWith(currentYearStr))
+          );
+        }
+      }
+
+      if (activeStudents.length === 0) {
+        alert("Tiada rekod bacaan ditemui untuk murid-murid yang dipilih pada tempoh ini.");
+        setIsGenerating(false);
+        setGenerationProgress('');
+        return;
+      }
+
+      // Generate HTML pages (either a single list of pages for reading data, or an array of single-student page htmls)
+      const pagesHtml: string[] = [];
+      if (mode === 'DATA_BACAAN') {
+        const rawHtml = renderDataBacaanHTML(activeStudents);
+        const tempDiv = document.createElement('div');
+        tempDiv.innerHTML = rawHtml;
+        const pageNodes = tempDiv.querySelectorAll('.print-page');
+        pageNodes.forEach((node) => {
+          pagesHtml.push(node.outerHTML);
+        });
+      } else {
+        activeStudents.forEach(s => {
+          pagesHtml.push(renderSlipHTML(s, mode, selectedMonth));
+        });
+      }
+
+      if (pagesHtml.length === 0) {
+        alert("Tiada halaman laporan dijana.");
+        setIsGenerating(false);
+        setGenerationProgress('');
+        return;
+      }
+
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4'
+      });
+
+      // Create an offscreen wrapper in document.body to render one page at a time
+      const renderContainer = document.createElement('div');
+      renderContainer.style.position = 'fixed';
+      renderContainer.style.left = '0';
+      renderContainer.style.top = '0';
+      renderContainer.style.width = '210mm';
+      renderContainer.style.zIndex = '-9999';
+      renderContainer.style.visibility = 'visible';
+      renderContainer.style.display = 'block';
+      renderContainer.style.background = 'white';
+      document.body.appendChild(renderContainer);
+
+      let isFirstPage = true;
+
+      for (let i = 0; i < pagesHtml.length; i++) {
+        setGenerationProgress(`Memproses Halaman ${i + 1} daripada ${pagesHtml.length}...`);
+        
+        renderContainer.innerHTML = pagesHtml[i];
+        const pageEl = renderContainer.querySelector('.print-page') as HTMLElement;
+        if (!pageEl) continue;
+
+        // Force reset margins & sizes to fit A4 perfectly inside html2canvas
+        pageEl.style.width = '210mm';
+        pageEl.style.minHeight = '297mm';
+        pageEl.style.margin = '0';
+        pageEl.style.padding = '15mm 15mm';
+        pageEl.style.boxSizing = 'border-box';
+
+        const canvas = await html2canvas(pageEl, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          backgroundColor: '#ffffff'
+        });
+
+        const imgData = canvas.toDataURL('image/jpeg', 0.95);
+
+        if (!isFirstPage) {
+          pdf.addPage();
+        } else {
+          isFirstPage = false;
+        }
+
+        pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+      }
+
+      document.body.removeChild(renderContainer);
+
+      const classObj = availableClasses.find(c => c.id === selectedClassId);
+      const classNameStr = classObj ? classObj.name.replace(/\s+/g, '_') : 'SEMUA';
+
+      const fileName = mode === 'DATA_BACAAN'
+        ? `SERQI_DATA_BACAAN_${studentId === 'ALL_CLASSES' ? 'SEMUA_KELAS' : classNameStr}_${Date.now()}.pdf`
+        : `SERQI_PUKAL_${mode}_${classNameStr}_${Date.now()}.pdf`;
+
+      pdf.save(fileName);
+    } catch (err) {
+      console.error("PDF Generation Error:", err);
+      alert("Ralat menjana PDF. Sila cuba lagi.");
+    } finally {
+      setIsGenerating(false);
+      setGenerationProgress('');
+    }
+  };
+
+  const downloadClassExcel = (classId: string | 'ALL_CLASSES') => {
+    let targetStudents: Student[] = [];
+    let fileName = "";
+    
+    if (classId === 'ALL_CLASSES') {
+      targetStudents = students.filter(s => (s.STATUS_MURID || 'AKTIF') === 'AKTIF')
+        .sort((a, b) => a.KELAS.localeCompare(b.KELAS) || a.NAMA_MURID.localeCompare(b.NAMA_MURID));
+      fileName = `SERQI_DATA_BACAAN_SEMUA_KELAS_${Date.now()}.xlsx`;
+    } else {
+      targetStudents = filteredStudentsInClass;
+      const classObj = availableClasses.find(c => c.id === classId);
+      const classNameStr = classObj ? classObj.name.replace(/\s+/g, '_') : 'KELAS';
+      fileName = `SERQI_DATA_BACAAN_${classNameStr}_${Date.now()}.xlsx`;
+    }
+
+    if (targetStudents.length === 0) {
+      alert("Tiada data murid ditemui untuk dieksport.");
+      return;
+    }
+
+    const latestRecordsMap = new Map<string, ReadingRecord>();
+    [...records].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).forEach(r => {
+      latestRecordsMap.set(forceId(r.studentId), r);
+    });
+
+    const dataRows = targetStudents.map((s, idx) => {
+      const lastRec = latestRecordsMap.get(forceId(s.ID_MURID));
+      const readingDisplay = lastRec ? (lastRec.readingType === 'Al-Quran' ? `AL-QURAN (JUZUK ${lastRec.juzuk}, M/S ${lastRec.page})` : `${lastRec.readingType} (M/S ${lastRec.page})`) : 'TIADA REKOD';
+      const khatamDisplay = lastRec?.isKhatam ? 'YA' : 'TIDAK';
+      const lastUpdateDate = lastRec ? new Date(lastRec.timestamp).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric' }) : 'TIADA REKOD';
+
+      return {
+        'BIL': idx + 1,
+        'ID MURID': s.ID_MURID,
+        'NAMA MURID': s.NAMA_MURID.toUpperCase(),
+        'KELAS': s.KELAS,
+        'TAHAP BACAAN TERKINI': readingDisplay,
+        'STATUS KHATAM': khatamDisplay,
+        'TARIKH KEMASKINI TERKINI': lastUpdateDate
+      };
+    });
+
+    const worksheet = XLSX.utils.json_to_sheet(dataRows);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Data Bacaan');
+    XLSX.writeFile(workbook, fileName);
+  };
+
+  const renderDataBacaanHTML = (targetStudents: Student[]) => {
+    const currentYear = new Date().getFullYear();
+    const dateStr = new Date().toLocaleString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    
+    // Group by class if multiple classes
+    const classesMap: Record<string, Student[]> = {};
+    targetStudents.forEach(s => {
+      if (!classesMap[s.KELAS]) classesMap[s.KELAS] = [];
+      classesMap[s.KELAS].push(s);
+    });
+
+    const latestRecordsMap = new Map<string, ReadingRecord>();
+    [...records].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).forEach(r => {
+      latestRecordsMap.set(forceId(r.studentId), r);
+    });
+
+    return Object.entries(classesMap).sort((a, b) => a[0].localeCompare(b[0])).map(([className, classStudents]) => {
+      const sortedStudents = [...classStudents].sort((a, b) => a.NAMA_MURID.localeCompare(b.NAMA_MURID));
+      const chunkSize = 22; // Safe pagination size for A4 pages
+      const chunks: Student[][] = [];
+      for (let i = 0; i < sortedStudents.length; i += chunkSize) {
+        chunks.push(sortedStudents.slice(i, i + chunkSize));
+      }
+
+      return chunks.map((chunk, chunkIdx) => {
+        const rows = chunk.map((s, idx) => {
+          const globalIdx = chunkIdx * chunkSize + idx + 1;
+          const lastRec = latestRecordsMap.get(forceId(s.ID_MURID));
+          const readingDisplay = lastRec ? (lastRec.readingType === 'Al-Quran' ? `AL-QURAN (J${lastRec.juzuk}, MS${lastRec.page})` : `${lastRec.readingType} (MS${lastRec.page})`) : 'TIADA REKOD';
+          const khatamDisplay = lastRec?.isKhatam ? 'YA' : 'TIDAK';
+          
+          return `
+            <tr style="border-bottom: 1px solid #f1f5f9;">
+              <td style="padding: 10px; font-size: 9px; text-align: center;">${globalIdx}</td>
+              <td style="padding: 10px; font-size: 9px; text-transform: uppercase;">${s.NAMA_MURID}</td>
+              <td style="padding: 10px; font-size: 9px; text-align: center;">${readingDisplay}</td>
+              <td style="padding: 10px; font-size: 9px; text-align: center; font-weight: bold; color: ${lastRec?.isKhatam ? '#059669' : '#64748b'};">${khatamDisplay}</td>
+              <td style="padding: 10px; font-size: 9px; text-align: center;">${s.KELAS}</td>
+            </tr>
+          `;
+        }).join('');
+
+        const pageLabel = `Halaman ${chunkIdx + 1} daripada ${chunks.length}`;
+
+        return `
+          <div class="print-page" style="width: 210mm; min-height: 294mm; padding: 15mm 15mm; margin: 0 auto; background: white; box-sizing: border-box; font-family: sans-serif; page-break-after: always; position: relative; color: #0f172a;">
+            <div style="display: flex; align-items: center; gap: 20px; padding-bottom: 20px; border-bottom: 3px solid #6366f1; margin-bottom: 30px;">
+              <img src="${logoUrl}" style="width: 60px; height: auto;" />
+              <div>
+                <h1 style="margin: 0; font-size: 18px; color: #0f172a;">SK BUKIT RAMBAI</h1>
+                <h2 style="margin: 4px 0; font-size: 11px; color: #6366f1;">LAPORAN DATA BACAAN MURID (SERQI)</h2>
+                <p style="margin: 0; font-size: 9px; color: #64748b; text-transform: uppercase;">KELAS: ${className} | TAHUN: ${currentYear} | ${pageLabel}</p>
+              </div>
+            </div>
+
+            <table style="width: 100%; border-collapse: collapse; margin-bottom: 30px;">
+              <thead>
+                <tr style="background: #f8fafc;">
+                  <th style="padding: 12px; font-size: 8px; color: #6366f1; text-transform: uppercase; border: 1px solid #f1f5f9; width: 30px;">BIL</th>
+                  <th style="padding: 12px; font-size: 8px; color: #6366f1; text-transform: uppercase; border: 1px solid #f1f5f9; text-align: left;">NAMA MURID</th>
+                  <th style="padding: 12px; font-size: 8px; color: #6366f1; text-transform: uppercase; border: 1px solid #f1f5f9;">TAHAP BACAAN</th>
+                  <th style="padding: 12px; font-size: 8px; color: #6366f1; text-transform: uppercase; border: 1px solid #f1f5f9; width: 60px;">KHATAM</th>
+                  <th style="padding: 12px; font-size: 8px; color: #6366f1; text-transform: uppercase; border: 1px solid #f1f5f9; width: 80px;">KELAS</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+
+            <div style="position: absolute; bottom: 12mm; left: 15mm; right: 15mm; text-align: center; font-size: 8px; color: #94a3b8; border-top: 1px solid #f1f5f9; padding-top: 10px;">
+              TARIKH DATA DI JANA: ${dateStr} | SERQI DIGITAL SYSTEM © ${currentYear} | ${pageLabel}
+            </div>
           </div>
-          <div style="text-align: right;">
-            <p style="margin: 0; font-weight: 700;">TARIKH: ${formatDate(new Date())}</p>
-            <p style="margin: 0; color: #10b981; font-weight: 800;">STATUS: ${student.isKhatam ? 'KHATAM' : 'DALAM PROSES'}</p>
+        `;
+      }).join('');
+    }).join('');
+  };
+
+  const renderSlipHTML = (student: Student, mode: 'MONTH' | 'YEAR' | 'DATA_BACAAN', month: string) => {
+    if (mode === 'DATA_BACAAN') return ''; 
+    const studentRecords = records
+      .filter((r: ReadingRecord) => forceId(r.studentId) === forceId(student.ID_MURID))
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+    const latestRec = studentRecords[0]; 
+    const isKhatam = studentRecords.some((r: ReadingRecord) => r.isKhatam);
+    const isAlQuran = latestRec?.readingType === 'Al-Quran';
+    const currentYear = new Date().getFullYear();
+    
+    let themeColor = '#2563eb'; 
+    let categoryName = 'IQRA';
+    
+    if (isKhatam) {
+      themeColor = '#f97316'; 
+      categoryName = 'KHATAM';
+    } else if (isAlQuran) {
+      themeColor = '#059669'; 
+      categoryName = 'AL-QURAN';
+    }
+
+    const verifyId = `SQ-${currentYear}${month.replace('-','')}-${student.ID_MURID}`;
+    let tableRows = '';
+    let tableHeaders = '';
+    let periodLabel = '';
+    let reportTitle = mode === 'MONTH' ? 'Laporan Prestasi Bacaan Bulanan Murid' : 'Laporan Prestasi Bacaan Tahunan Murid';
+
+    if (mode === 'MONTH') {
+      const monthRecs = studentRecords.filter((r: ReadingRecord) => r.timestamp.startsWith(month))
+        .sort((a: ReadingRecord, b: ReadingRecord) => a.timestamp.localeCompare(b.timestamp));
+      
+      periodLabel = new Date(month).toLocaleDateString('ms-MY', { month: 'long', year: 'numeric' }).toUpperCase();
+      
+      tableHeaders = `
+        <tr style="background: #f8fafc;">
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Tarikh</th>
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Jenis Bacaan</th>
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Muka Surat</th>
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Kualiti</th>
+        </tr>
+      `;
+
+      tableRows = monthRecs.map((r: ReadingRecord) => {
+        const readingDisplay = r.readingType === 'Al-Quran' ? `AL-QURAN (JUZUK ${r.juzuk || '-'})` : r.readingType;
+        return `
+          <tr style="border-bottom: 1px solid #f1f5f9;">
+            <td style="padding: 10px; font-size: 10px;">${new Date(r.timestamp).toLocaleDateString('ms-MY', { day: '2-digit', month: '2-digit' })}</td>
+            <td style="padding: 10px; font-size: 10px;">
+              <div>${readingDisplay}</div>
+              ${r.notes ? `<div style="font-size: 8px; color: #64748b; font-style: italic; margin-top: 2px;">Nota: ${r.notes}</div>` : ''}
+            </td>
+            <td style="padding: 10px; font-size: 10px;">MS ${r.page}</td>
+            <td style="padding: 10px; font-size: 10px; color: ${themeColor}; font-weight: bold;">${r.readingStatus || 'LANCAR'}</td>
+          </tr>
+        `;
+      }).join('');
+    } else {
+      const year = new Date().getFullYear().toString();
+      const yearRecs = studentRecords.filter((r: ReadingRecord) => r.timestamp.startsWith(year));
+      periodLabel = `TAHUN ${year}`;
+      
+      tableHeaders = `
+        <tr style="background: #f8fafc;">
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Bulan</th>
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Kemajuan Bacaan</th>
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Kualiti</th>
+          <th style="text-align: left; padding: 12px; font-size: 9px; color: ${themeColor}; text-transform: uppercase;">Jumlah</th>
+        </tr>
+      `;
+
+      const months: Record<string, ReadingRecord[]> = {};
+      yearRecs.forEach((r: ReadingRecord) => {
+        const m = r.timestamp.slice(0, 7);
+        if (!months[m]) months[m] = [];
+        months[m].push(r);
+      });
+
+      tableRows = Object.entries(months).sort((a, b) => a[0].localeCompare(b[0])).map(([mKey, mRecs]) => {
+        const sorted = mRecs.sort((a: ReadingRecord, b: ReadingRecord) => a.timestamp.localeCompare(b.timestamp));
+        const mName = new Date(mKey).toLocaleDateString('ms-MY', { month: 'long' }).toUpperCase();
+        
+        const start = sorted[0];
+        const end = sorted[sorted.length - 1];
+        
+        const formatReading = (r: ReadingRecord) => {
+          return r.readingType === 'Al-Quran' ? `AL-QURAN JUZ ${r.juzuk || '-'} (MS${r.page})` : `${r.readingType} (MS${r.page})`;
+        };
+
+        const progress = `${formatReading(start)} - ${formatReading(end)}`;
+
+        // Calculate Quality Summary
+        const lancarCount = mRecs.filter(r => r.readingStatus === 'LANCAR' || !r.readingStatus).length;
+        const ulangCount = mRecs.filter(r => r.readingStatus === 'ULANG SEMULA').length;
+        const total = mRecs.length;
+
+        let qualityLabel = 'SEDERHANA';
+        let qualityColor = '#f59e0b'; // Amber
+
+        if (lancarCount > ulangCount) {
+          qualityLabel = 'BAIK';
+          qualityColor = '#10b981'; // Emerald
+        } else if (ulangCount > total * 0.6) {
+          qualityLabel = 'LEMAH';
+          qualityColor = '#ef4444'; // Red
+        }
+
+        return `
+          <tr style="border-bottom: 1px solid #f1f5f9;">
+            <td style="padding: 10px; font-size: 10px;">${mName}</td>
+            <td style="padding: 10px; font-size: 10px;">${progress}</td>
+            <td style="padding: 10px; font-size: 10px; font-weight: bold; color: ${qualityColor};">${qualityLabel}</td>
+            <td style="padding: 10px; font-size: 10px; font-weight: bold; color: #64748b;">${total} REKOD</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    if (!tableRows) return `<div style="padding: 40px; text-align: center; color: #94a3b8; font-size: 12px; font-family: sans-serif; page-break-after: always;">Tiada rekod bacaan untuk ${student.NAMA_MURID} pada tempoh ini.</div>`;
+
+    return `
+      <div class="print-page" style="width: 210mm; min-height: 294mm; padding: 15mm 15mm; margin: 0 auto; background: white; box-sizing: border-box; font-family: sans-serif; page-break-after: always; position: relative; color: #0f172a;">
+        <div style="display: flex; align-items: center; gap: 20px; padding-bottom: 20px; border-bottom: 3px solid ${themeColor}; margin-bottom: 30px;">
+          <img src="${logoUrl}" style="width: 60px; height: auto;" />
+          <div>
+            <h1 style="margin: 0; font-size: 20px; color: #0f172a;">SK BUKIT RAMBAI</h1>
+            <h2 style="margin: 4px 0; font-size: 12px; color: ${themeColor};">SISTEM PEREKODAN PINTAR (SERQI)</h2>
+            <p style="margin: 0; font-size: 9px; color: #64748b; text-transform: uppercase;">${reportTitle}</p>
+          </div>
+          <div style="margin-left: auto; font-size: 8px; color: #cbd5e1; border: 1px solid #f1f5f9; padding: 4px 8px; border-radius: 6px;">ID: ${verifyId}</div>
+        </div>
+        
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 30px;">
+          <div style="border: 1px solid #f1f5f9; padding: 15px; border-radius: 12px;">
+            <span style="font-size: 8px; color: #94a3b8; display: block; margin-bottom: 5px;">NAMA MURID</span>
+            <div style="font-size: 14px; font-weight: bold; color: #0f172a;">${student.NAMA_MURID}</div>
+            <div style="font-size: 11px; color: #334155;">${student.KELAS}</div>
+          </div>
+          <div style="border: 1px solid #f1f5f9; padding: 15px; border-radius: 12px;">
+            <span style="font-size: 8px; color: #94a3b8; display: block; margin-bottom: 5px;">PERIOD & TAHAP</span>
+            <div style="font-size: 14px; font-weight: bold; color: #0f172a;">${periodLabel}</div>
+            <div style="font-size: 11px; color: ${themeColor}">${isKhatam ? '★ KHATAM AL-QURAN ★' : 'KATEGORI: ' + categoryName}</div>
           </div>
         </div>
 
-        <div style="margin: 30px 0; display: grid; grid-template-columns: 1fr 1fr; gap: 20px; background: #f9fafb; padding: 25px; border-radius: 20px;">
-          <div>
-            <p style="margin: 0; font-size: 12px; font-weight: 800; color: #9ca3af; text-transform: uppercase;">Nama Murid</p>
-            <p style="margin: 5px 0; font-size: 18px; font-weight: 700;">${student.name}</p>
-          </div>
-          <div>
-            <p style="margin: 0; font-size: 12px; font-weight: 800; color: #9ca3af; text-transform: uppercase;">Kelas</p>
-            <p style="margin: 5px 0; font-size: 18px; font-weight: 700;">${student.class}</p>
-          </div>
-        </div>
-
-        <h2 style="font-size: 18px; font-weight: 800; border-left: 5px solid #10b981; padding-left: 15px;">RINGKASAN BACAAN</h2>
-        <table style="width: 100%; border-collapse: collapse; margin-top: 15px;">
-           <thead>
-             <tr style="background: #10b981; color: white;">
-               <th style="padding: 12px; text-align: left;">TARIKH</th>
-               <th style="padding: 12px; text-align: left;">ALIRAN</th>
-               <th style="padding: 12px; text-align: left;">TAHAP / JUZUK</th>
-               <th style="padding: 12px; text-align: left;">MUKA SURAT</th>
-             </tr>
-           </thead>
-           <tbody>
-             ${studentRecords.slice(0, 10).map(r => `
-               <tr style="border-bottom: 1px solid #e5e7eb;">
-                 <td style="padding: 12px;">${new Date(r.timestamp).toLocaleDateString('ms-MY')}</td>
-                 <td style="padding: 12px; font-weight: 600;">${r.type}</td>
-                 <td style="padding: 12px; font-weight: 600;">${r.level}</td>
-                 <td style="padding: 12px;">${r.page}</td>
-               </tr>
-             `).join('')}
-           </tbody>
+        <table style="width: 100%; border-collapse: collapse; margin-bottom: 30px;">
+          <thead>${tableHeaders}</thead>
+          <tbody>${tableRows}</tbody>
         </table>
 
-        <div style="margin-top: 50px; text-align: center; border-top: 1px dashed #ccc; padding-top: 20px; color: #999; font-size: 12px;">
-          Slip ini dijana secara automatik oleh Sistem SERQI. Tiada tandatangan diperlukan.
-          <br/>ID Pengetua/Guru: T1 | ID Pengesahan: ${Math.random().toString(36).substring(7).toUpperCase()}
+        <div style="position: absolute; bottom: 12mm; left: 15mm; right: 15mm; padding: 15px; border-radius: 12px; text-align: center; background: #f8fafc; border: 1px dashed ${themeColor}">
+           <p style="margin: 0; font-size: 9px; color: #64748b;">Fail PDF ini dijana secara automatik untuk simpanan digital. Kod: ${verifyId}</p>
+           <p style="margin: 4px 0 0 0; font-size: 8px; color: #94a3b8; font-weight: bold;">TARIKH JANA: ${new Date().toLocaleString('ms-MY', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
+           <div style="margin-top: 8px; font-size: 8px; color: #cbd5e1; text-transform: uppercase; letter-spacing: 2px;">SERQI DIGITAL SYSTEM © ${currentYear}</div>
         </div>
       </div>
     `;
+  };
 
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(`<html><head><title>Slip Prestasi - ${student.name}</title></head><body>${content}</body></html>`);
-      printWindow.document.close();
-      printWindow.print();
+  const handlePrint = () => {
+    const printContent = document.getElementById('preview-content');
+    if (!printContent) return;
+
+    // Create a hidden printable iframe to bypass strict sandbox/popup blocker settings
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document || iframe.contentDocument;
+    if (doc) {
+      doc.open();
+      doc.write(`
+        <html>
+          <head>
+            <title>Cetak Laporan - SERQI</title>
+            <style>
+              @page { size: A4; margin: 0; }
+              body { margin: 0; padding: 0; background: white; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-family: sans-serif; }
+              .print-page {
+                page-break-after: always;
+                page-break-inside: avoid;
+                box-sizing: border-box;
+              }
+              .print-page:last-child {
+                page-break-after: avoid;
+              }
+            </style>
+          </head>
+          <body>
+            ${printContent.innerHTML}
+            <script>
+              window.onload = function() {
+                setTimeout(function() {
+                  window.print();
+                  setTimeout(function() {
+                    window.parent.document.body.removeChild(window.frameElement);
+                  }, 1000);
+                }, 500);
+              };
+            </script>
+          </body>
+        </html>
+      `);
+      doc.close();
+    }
+  };
+
+  const handleSavePDF = async () => {
+    if (!previewData) return;
+    setIsGenerating(true);
+    setGenerationProgress("Menyediakan fail...");
+    
+    try {
+      const pagesHtml: string[] = [];
+      if (previewData.mode === 'DATA_BACAAN') {
+        const rawHtml = renderDataBacaanHTML(previewData.students);
+        const tempDiv = document.createElement('div');
+        tempDiv.innerHTML = rawHtml;
+        const pageNodes = tempDiv.querySelectorAll('.print-page');
+        pageNodes.forEach((node) => {
+          pagesHtml.push(node.outerHTML);
+        });
+      } else {
+        previewData.students.forEach(s => {
+          pagesHtml.push(renderSlipHTML(s, previewData.mode, previewData.month));
+        });
+      }
+
+      if (pagesHtml.length === 0) {
+        alert("Tiada halaman dijana.");
+        setIsGenerating(false);
+        setGenerationProgress('');
+        return;
+      }
+
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4'
+      });
+
+      const renderContainer = document.createElement('div');
+      renderContainer.style.position = 'fixed';
+      renderContainer.style.left = '0';
+      renderContainer.style.top = '0';
+      renderContainer.style.width = '210mm';
+      renderContainer.style.zIndex = '-9999';
+      renderContainer.style.visibility = 'visible';
+      renderContainer.style.display = 'block';
+      renderContainer.style.background = 'white';
+      document.body.appendChild(renderContainer);
+
+      let isFirstPage = true;
+
+      for (let i = 0; i < pagesHtml.length; i++) {
+        setGenerationProgress(`Memproses Halaman ${i + 1} daripada ${pagesHtml.length}...`);
+        
+        renderContainer.innerHTML = pagesHtml[i];
+        const pageEl = renderContainer.querySelector('.print-page') as HTMLElement;
+        if (!pageEl) continue;
+
+        pageEl.style.width = '210mm';
+        pageEl.style.minHeight = '297mm';
+        pageEl.style.margin = '0';
+        pageEl.style.padding = '15mm 15mm';
+        pageEl.style.boxSizing = 'border-box';
+
+        const canvas = await html2canvas(pageEl, {
+          scale: 2,
+          useCORS: true,
+          logging: false,
+          backgroundColor: '#ffffff'
+        });
+
+        const imgData = canvas.toDataURL('image/jpeg', 0.95);
+
+        if (!isFirstPage) {
+          pdf.addPage();
+        } else {
+          isFirstPage = false;
+        }
+
+        pdf.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+      }
+
+      document.body.removeChild(renderContainer);
+
+      const fileName = previewData.mode === 'DATA_BACAAN'
+        ? `SERQI_DATA_BACAAN_${selectedClassId || 'SEMUA'}_${Date.now()}.pdf`
+        : (previewData.students.length > 1 
+            ? `SERQI_PUKAL_${selectedClassId}_${Date.now()}.pdf` 
+            : `SERQI_${previewData.students[0].ID_MURID}_${Date.now()}.pdf`);
+
+      pdf.save(fileName);
+    } catch (err) {
+      console.error("PDF Generation Error:", err);
+      alert("Ralat menjana PDF. Sila cuba lagi.");
+    } finally {
+      setIsGenerating(false);
+      setGenerationProgress('');
     }
   };
 
   return (
-    <div className="space-y-8">
-      <div className="bento-card">
-        <div className="flex flex-col md:flex-row items-center justify-between gap-6 mb-10">
-          <div>
-            <h3 className="text-3xl font-black mb-2">Penjanaan Laporan</h3>
-            <p className="text-gray-400 font-medium">Muat turun slip prestasi murid atau data kelas secara pukal.</p>
+    <div className="space-y-8 pb-32">
+      {/* LOADING OVERLAY */}
+      {isGenerating && (
+        <div className="fixed inset-0 z-[100] bg-slate-900/80 backdrop-blur-md flex flex-col items-center justify-center p-10 text-center">
+           <div className="w-24 h-24 bg-white rounded-[2rem] flex items-center justify-center shadow-2xl mb-6">
+              <Loader2 className="text-indigo-600 animate-spin" size={40} />
+           </div>
+           <h3 className="text-white font-black text-lg uppercase tracking-tight">Menjana Fail PDF...</h3>
+           {generationProgress && (
+             <p className="text-emerald-400 text-xs font-black uppercase tracking-widest mt-1">
+               {generationProgress}
+             </p>
+           )}
+           <p className="text-indigo-300 text-[10px] font-black uppercase tracking-widest mt-2 animate-pulse">Sila tunggu sebentar, fail akan dimuat turun secara automatik</p>
+        </div>
+      )}
+
+      {/* PREVIEW MODAL */}
+      {previewData && (
+        <div className="fixed inset-0 z-[90] bg-slate-900/95 backdrop-blur-xl flex flex-col overflow-hidden">
+          <div className="flex items-center justify-between px-6 py-4 bg-slate-900 border-b border-white/10 shrink-0">
+            <div className="flex items-center gap-4">
+              <div className="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center text-white">
+                <Eye size={20} />
+              </div>
+              <div>
+                <h3 className="text-white font-black text-sm uppercase tracking-tight">Preview Laporan</h3>
+                <p className="text-slate-400 text-[9px] font-bold uppercase tracking-widest">
+                  {previewData.mode === 'DATA_BACAAN' ? 'Laporan Data Bacaan' : `${previewData.students.length} Murid | ${previewData.mode === 'MONTH' ? 'Bulanan' : 'Tahunan'}`}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button onClick={handlePrint} className={`px-6 py-3 ${isDarkMode ? 'bg-slate-800 text-white hover:bg-slate-700' : 'bg-white text-slate-900 hover:bg-slate-100'} rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all`}>
+                <Printer size={16} /> Print
+              </button>
+              <button onClick={handleSavePDF} className="px-6 py-3 bg-indigo-600 text-white rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 hover:bg-indigo-700 transition-all">
+                <Download size={16} /> Save PDF
+              </button>
+              <button onClick={() => setPreviewData(null)} className={`p-3 ${isDarkMode ? 'bg-slate-800 text-white hover:bg-slate-700' : 'bg-white/5 text-white hover:bg-white/10'} rounded-xl transition-all`}>
+                <X size={20} />
+              </button>
+            </div>
           </div>
-          <button className="flex items-center gap-3 px-8 py-5 bg-emerald-500 rounded-[2rem] text-white font-black shadow-xl shadow-emerald-500/30 hover:scale-105 transition-transform active:scale-95">
-            <Printer className="w-6 h-6" />
-            Cetak Pukal ({filteredStudents.length})
-          </button>
-        </div>
-
-        <div className="flex flex-col md:flex-row gap-4 mb-8">
-          <div className="relative flex-1">
-            <Search className="absolute left-6 top-1/2 -translate-y-1/2 text-gray-400 w-5 h-5" />
-            <input 
-              type="text" 
-              placeholder="Cari murid..." 
-              className="w-full bg-gray-100 dark:bg-gray-900 pl-14 pr-6 py-5 rounded-3xl outline-none focus:ring-4 focus:ring-emerald-500/20 transition-all font-bold"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
+          <div className={`flex-1 overflow-y-auto p-8 ${isDarkMode ? 'bg-slate-950' : 'bg-slate-800'} custom-scrollbar`}>
+            <div id="preview-content" className="max-w-[210mm] mx-auto space-y-8 shadow-2xl">
+              {previewData.mode === 'DATA_BACAAN' ? (
+                <div dangerouslySetInnerHTML={{ __html: renderDataBacaanHTML(previewData.students) }} />
+              ) : (
+                previewData.students.map((s: Student) => (
+                  <div key={s.ID_MURID} dangerouslySetInnerHTML={{ __html: renderSlipHTML(s, previewData.mode, previewData.month) }} />
+                ))
+              )}
+            </div>
           </div>
-          <select 
-            className="bg-gray-100 dark:bg-gray-900 py-5 px-8 rounded-3xl outline-none focus:ring-4 focus:ring-emerald-500/20 font-bold appearance-none cursor-pointer"
-            value={selectedClass}
-            onChange={(e) => setSelectedClass(e.target.value)}
-          >
-            {classes.map(c => <option key={c} value={c}>{c}</option>)}
-          </select>
         </div>
+      )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredStudents.map(s => {
-            const lastRec = records.filter(r => r.studentId === s.id).sort((a, b) => b.timestamp - a.timestamp)[0];
-            return (
-              <motion.div 
-                key={s.id}
-                whileHover={{ y: -5 }}
-                className="p-6 glass-panel rounded-[2.5rem] flex flex-col gap-5 border border-gray-100 dark:border-white/10"
-              >
-                <div className="flex items-center justify-between">
-                  <div className={cn(
-                    "px-4 py-2 rounded-2xl text-[10px] font-black uppercase tracking-widest",
-                    s.isKhatam ? "bg-amber-100 text-amber-600" : "bg-emerald-100 text-emerald-600"
-                  )}>
-                    {s.isKhatam ? 'Khatam' : 'Aktif'}
-                  </div>
-                  <div className="text-xs font-black text-gray-400">{s.class}</div>
-                </div>
-                
-                <div>
-                  <h4 className="font-black text-lg leading-tight uppercase mb-1">{s.name}</h4>
-                  <div className="flex items-center gap-2 text-xs font-bold text-gray-400">
-                    <Calendar className="w-3 h-3" />
-                    Kemaskini: {lastRec ? new Date(lastRec.timestamp).toLocaleDateString() : 'Tiada rekod'}
-                  </div>
-                </div>
-
-                <div className="mt-auto flex items-center justify-between pt-4 border-t border-gray-100 dark:border-white/5">
-                  <div className="text-xs font-bold">
-                    <p className="text-gray-400 uppercase tracking-widest leading-none mb-1">Tahap</p>
-                    <p className="text-emerald-500 dark:text-emerald-400 font-black">{lastRec?.level || 'Mula'}</p>
-                  </div>
-                  <button 
-                    onClick={() => generatePDF(s)}
-                    className="p-4 bg-gray-100 dark:bg-white/5 hover:bg-emerald-500 hover:text-white rounded-2xl transition-all"
-                    title="Cetak Slip"
-                  >
-                    <Download className="w-5 h-5" />
-                  </button>
-                </div>
-              </motion.div>
-            );
-          })}
-        </div>
+      {/* REPORT TYPE SELECTOR */}
+      <div className={`flex gap-4 ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-2 rounded-3xl shadow-sm border w-fit mx-auto`}>
+        <button 
+          onClick={() => setReportType('SLIP')}
+          className={`px-8 py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all ${reportType === 'SLIP' ? (isDarkMode ? 'bg-indigo-600 text-white shadow-xl' : 'bg-slate-900 text-white shadow-xl') : (isDarkMode ? 'text-slate-500 hover:bg-slate-800' : 'text-slate-400 hover:bg-slate-50')}`}
+        >
+          Slip Prestasi
+        </button>
+        <button 
+          onClick={() => setReportType('DATA_BACAAN')}
+          className={`px-8 py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all ${reportType === 'DATA_BACAAN' ? (isDarkMode ? 'bg-indigo-600 text-white shadow-xl' : 'bg-slate-900 text-white shadow-xl') : (isDarkMode ? 'text-slate-500 hover:bg-slate-800' : 'text-slate-400 hover:bg-slate-50')}`}
+        >
+          Data Bacaan Murid
+        </button>
       </div>
+
+      <div className={`${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-6 md:p-10 rounded-[3rem] shadow-xl border space-y-8`}>
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          <div className="space-y-3">
+            <label className={`text-[10px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest px-1 flex items-center gap-2`}><HashIcon size={12}/> Pilih Kelas</label>
+            <select value={selectedClassId} onChange={(e) => { setSelectedClassId(e.target.value); setSelectedStudentIds([]); }} className={`w-full p-5 ${isDarkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-800'} border-2 rounded-2xl font-black text-xs focus:border-indigo-300 outline-none transition-all`}>
+              <option value="">-- PILIH KELAS --</option>
+              {availableClasses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+          </div>
+          {reportType === 'SLIP' && (
+            <>
+              <div className="space-y-3">
+                <label className={`text-[10px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest px-1 flex items-center gap-2`}><Calendar size={12}/> Pilih Bulan</label>
+                <input type="month" value={selectedMonth} onChange={(e) => setSelectedMonth(e.target.value)} className={`w-full p-5 ${isDarkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-800'} border-2 rounded-2xl font-black text-xs focus:border-indigo-300 outline-none transition-all`} />
+              </div>
+              <div className="space-y-3">
+                <label className={`text-[10px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest px-1 flex items-center gap-2`}><Search size={12}/> Cari Murid</label>
+                <input type="text" placeholder="Nama murid..." value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className={`w-full p-5 ${isDarkMode ? 'bg-slate-800 border-slate-700 text-white' : 'bg-slate-50 border-slate-100 text-slate-800'} border-2 rounded-2xl font-black text-xs focus:border-indigo-300 outline-none transition-all`} />
+              </div>
+            </>
+          )}
+        </div>
+
+        {reportType === 'SLIP' ? (
+          selectedClassId && (
+            <div className={`pt-8 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-50'}`}>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <Layers size={14} className="text-indigo-500" />
+                  <h4 className={`text-[10px] font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} uppercase tracking-widest`}>Cetak Pukal ({selectedStudentIds.length} dipilih)</h4>
+                </div>
+                <button onClick={toggleSelectAll} className="text-[9px] font-black text-indigo-600 uppercase tracking-widest hover:underline">
+                  {selectedStudentIds.length === filteredStudentsInClass.length ? 'Nyahpilih Semua' : 'Pilih Semua'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button onClick={() => downloadBatchPDF('BATCH', 'MONTH')} disabled={selectedStudentIds.length === 0} className="py-5 bg-slate-900 text-white rounded-2xl font-black text-[9px] uppercase tracking-[0.15em] flex items-center justify-center gap-3 hover:bg-slate-800 disabled:opacity-30 transition-all shadow-xl">
+                  <Download size={18} /> MUAT TURUN SLIP BULANAN (PUKAL)
+                </button>
+                <button onClick={() => downloadBatchPDF('BATCH', 'YEAR')} disabled={selectedStudentIds.length === 0} className="py-5 bg-indigo-600 text-white rounded-2xl font-black text-[9px] uppercase tracking-[0.15em] flex items-center justify-center gap-3 hover:bg-indigo-700 disabled:opacity-30 transition-all shadow-xl">
+                  <Download size={18} /> MUAT TURUN SLIP TAHUNAN (PUKAL)
+                </button>
+              </div>
+            </div>
+          )
+        ) : (
+          <div className={`pt-8 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-50'} space-y-6`}>
+            <div className="flex items-center gap-2">
+              <Layers size={14} className="text-indigo-500" />
+              <h4 className={`text-[10px] font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} uppercase tracking-widest`}>Eksport Data Bacaan</h4>
+            </div>
+            
+            {/* FORMAT PDF */}
+            <div className="space-y-3">
+              <p className={`text-[8px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest`}>Muat Turun Format PDF (Sesuai Untuk Cetakan Fizikal)</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button 
+                  onClick={() => downloadBatchPDF('BATCH', 'DATA_BACAAN')} 
+                  disabled={!selectedClassId}
+                  className="py-5 bg-slate-900 text-white rounded-2xl font-black text-[9px] uppercase tracking-[0.15em] flex items-center justify-center gap-3 hover:bg-slate-800 disabled:opacity-30 transition-all shadow-xl cursor-pointer"
+                >
+                  <Download size={18} /> MUAT TURUN PDF (KELAS YANG DIPILIH)
+                </button>
+                <button 
+                  onClick={() => downloadBatchPDF('ALL_CLASSES', 'DATA_BACAAN')} 
+                  className="py-5 bg-indigo-600 text-white rounded-2xl font-black text-[9px] uppercase tracking-[0.15em] flex items-center justify-center gap-3 hover:bg-indigo-700 transition-all shadow-xl cursor-pointer"
+                >
+                  <Download size={18} /> MUAT TURUN PDF PUKAL (SEMUA KELAS)
+                </button>
+              </div>
+            </div>
+
+            {/* FORMAT EXCEL */}
+            <div className="space-y-3 pt-4 border-t border-dashed border-slate-200">
+              <p className={`text-[8px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest`}>Muat Turun Format Excel (Sesuai Untuk Analisis & Rekod Digital)</p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button 
+                  onClick={() => downloadClassExcel(selectedClassId)} 
+                  disabled={!selectedClassId}
+                  className="py-5 bg-emerald-600 text-white rounded-2xl font-black text-[9px] uppercase tracking-[0.15em] flex items-center justify-center gap-3 hover:bg-emerald-700 disabled:opacity-30 transition-all shadow-xl cursor-pointer"
+                >
+                  <Download size={18} /> MUAT TURUN EXCEL (KELAS YANG DIPILIH)
+                </button>
+                <button 
+                  onClick={() => downloadClassExcel('ALL_CLASSES')} 
+                  className="py-5 bg-teal-600 text-white rounded-2xl font-black text-[9px] uppercase tracking-[0.15em] flex items-center justify-center gap-3 hover:bg-teal-700 transition-all shadow-xl cursor-pointer"
+                >
+                  <Download size={18} /> MUAT TURUN EXCEL PUKAL (SEMUA KELAS)
+                </button>
+              </div>
+            </div>
+
+            <div className={`p-5 rounded-2xl ${isDarkMode ? 'bg-slate-800/40 border border-slate-700/50 text-slate-400' : 'bg-indigo-50/50 border border-indigo-100 text-indigo-900'} text-xs leading-relaxed font-semibold flex items-start gap-3`}>
+              <span className="text-base select-none">💡</span>
+              <div>
+                <p className="font-extrabold uppercase text-[9px] tracking-widest mb-1 text-indigo-500">Tip Cetakan Pukal & Semua Kelas</p>
+                <p className="text-[10px]">Untuk cetakan pukal (semua kelas), adalah sangat disyorkan untuk menggunakan fungsi <strong>"Print"</strong> (bukan muat turun PDF langsung) dan pilih <strong>"Save as PDF / Simpan sebagai PDF"</strong> sebagai destinasi cetakan anda. Ini menjana fail PDF berasaskan vektor tulen yang berkualiti sangat tajam, saiz fail yang ultra-ringan, dan berkelajuan optimum tanpa memakan memori browser.</p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {reportType === 'SLIP' ? (
+        selectedClassId ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+            {filteredStudentsInClass.map((student: Student) => {
+              const studentRecs = records
+                .filter((r: ReadingRecord) => forceId(r.studentId) === forceId(student.ID_MURID))
+                .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+              const latest = studentRecs[0];
+              const hasData = studentRecs.length > 0;
+              const isKhatam = studentRecs.some((r: ReadingRecord) => r.isKhatam);
+              const isAlQuran = latest?.readingType === 'Al-Quran';
+              const isSelected = selectedStudentIds.includes(student.ID_MURID);
+
+              let accentClass = "bg-blue-600";
+              let lightBg = isDarkMode ? "bg-blue-500/10" : "bg-blue-50";
+              let textClass = isDarkMode ? "text-blue-400" : "text-blue-600";
+              
+              if (isKhatam) {
+                accentClass = "bg-orange-500";
+                lightBg = isDarkMode ? "bg-orange-500/10" : "bg-orange-50";
+                textClass = isDarkMode ? "text-orange-400" : "text-orange-600";
+              } else if (isAlQuran) {
+                accentClass = "bg-emerald-600";
+                lightBg = isDarkMode ? "bg-emerald-500/10" : "bg-emerald-50";
+                textClass = isDarkMode ? "text-emerald-400" : "text-emerald-600";
+              }
+
+              return (
+                <div key={student.ID_MURID} className={`${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[2.5rem] border ${isSelected ? (isDarkMode ? 'border-indigo-500 ring-2 ring-indigo-500/20' : 'border-indigo-500 ring-2 ring-indigo-50') : ''} p-8 flex flex-col gap-6 shadow-sm hover:shadow-md transition-all group relative`}>
+                  <div className="absolute top-6 right-6">
+                    <input 
+                      type="checkbox" 
+                      checked={isSelected} 
+                      onChange={() => toggleStudentSelection(student.ID_MURID)}
+                      className={`w-6 h-6 rounded-lg border-2 ${isDarkMode ? 'border-slate-700 bg-slate-800' : 'border-slate-200'} text-indigo-600 focus:ring-indigo-500 cursor-pointer`}
+                    />
+                  </div>
+                  
+                  <div className="flex items-center gap-5">
+                    <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-white font-black text-xs shadow-lg transition-transform group-hover:rotate-6 ${hasData ? accentClass : (isDarkMode ? 'bg-slate-800 text-slate-600' : 'bg-slate-200')}`}>
+                      {student.ID_MURID.slice(-2)}
+                    </div>
+                    <div className="min-w-0">
+                      <h4 className={`font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} uppercase text-xs truncate pr-8`}>{student.NAMA_MURID}</h4>
+                      <p className={`text-[8px] font-bold ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest mt-1`}>{student.KELAS}</p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button onClick={() => openPreview(student.ID_MURID, 'MONTH')} disabled={!hasData} className={`flex-1 py-4 ${lightBg} ${textClass} rounded-xl font-black text-[8px] uppercase tracking-widest hover:opacity-80 transition-all disabled:opacity-30 flex items-center justify-center gap-2`}>
+                      <Eye size={14} /> Slip Bulan
+                    </button>
+                    <button onClick={() => openPreview(student.ID_MURID, 'YEAR')} disabled={!hasData} className={`flex-1 py-4 ${isDarkMode ? 'bg-slate-800 text-white hover:bg-slate-700' : 'bg-slate-900 text-white hover:bg-slate-800'} rounded-xl font-black text-[8px] uppercase tracking-widest transition-all disabled:opacity-30 flex items-center justify-center gap-2`}>
+                      <Eye size={14} /> Slip Tahun
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className={`py-40 text-center ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[4rem] border-2 border-dashed`}>
+             <div className={`w-20 h-20 ${isDarkMode ? 'bg-slate-800' : 'bg-slate-50'} rounded-full flex items-center justify-center mx-auto mb-6`}>
+                <LayoutGrid className={isDarkMode ? 'text-slate-700' : 'text-slate-200'} size={32} />
+             </div>
+             <h3 className={`font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} text-sm uppercase tracking-tight`}>Sila Pilih Kelas Terlebih Dahulu</h3>
+             <p className={`text-[10px] font-bold ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase mt-2 tracking-widest`}>Pilih kelas di bahagian atas untuk menjana fail PDF</p>
+          </div>
+        )
+      ) : (
+        selectedClassId ? (
+          <div className={`${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} p-6 md:p-10 rounded-[3rem] shadow-xl border overflow-hidden`}>
+            <div className="overflow-x-auto custom-scrollbar">
+              <table className="w-full border-collapse">
+                <thead>
+                  <tr className={`${isDarkMode ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-100'} border-b-2`}>
+                    <th className={`px-4 py-4 text-left text-[9px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest w-16`}>Bil</th>
+                    <th className={`px-4 py-4 text-left text-[9px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest`}>Nama Murid</th>
+                    <th className={`px-4 py-4 text-center text-[9px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest`}>Tahap Bacaan</th>
+                    <th className={`px-4 py-4 text-center text-[9px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest`}>Khatam</th>
+                    <th className={`px-4 py-4 text-center text-[9px] font-black ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase tracking-widest`}>Kelas</th>
+                  </tr>
+                </thead>
+                <tbody className={`divide-y ${isDarkMode ? 'divide-slate-800' : 'divide-slate-50'}`}>
+                  {(() => {
+                    const latestRecordsMap = new Map<string, ReadingRecord>();
+                    [...records].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()).forEach(r => {
+                      latestRecordsMap.set(forceId(r.studentId), r);
+                    });
+                    
+                    return filteredStudentsInClass.map((s, idx) => {
+                      const lastRec = latestRecordsMap.get(forceId(s.ID_MURID));
+                      const readingDisplay = lastRec ? (lastRec.readingType === 'Al-Quran' ? `AL-QURAN (J${lastRec.juzuk}, MS${lastRec.page})` : `${lastRec.readingType} (MS${lastRec.page})`) : 'TIADA REKOD';
+                      
+                      return (
+                        <tr key={s.ID_MURID} className={`${isDarkMode ? 'hover:bg-slate-800/50' : 'hover:bg-slate-50/50'} transition-colors`}>
+                          <td className={`px-4 py-4 text-[10px] font-black ${isDarkMode ? 'text-slate-600' : 'text-slate-400'}`}>{idx + 1}</td>
+                          <td className={`px-4 py-4 text-[10px] font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} uppercase tracking-tight`}>{s.NAMA_MURID}</td>
+                          <td className="px-4 py-4 text-center">
+                            <span className={`px-2 py-1 rounded-md text-[8px] font-black uppercase tracking-widest ${lastRec ? (isDarkMode ? 'bg-indigo-500/20 text-indigo-400' : 'bg-indigo-100 text-indigo-600') : (isDarkMode ? 'bg-slate-800 text-slate-600' : 'bg-slate-100 text-slate-400')}`}>
+                              {readingDisplay}
+                            </span>
+                          </td>
+                          <td className="px-4 py-4 text-center">
+                            <span className={`px-2 py-1 rounded-md text-[8px] font-black uppercase tracking-widest ${lastRec?.isKhatam ? (isDarkMode ? 'bg-emerald-500/20 text-emerald-400' : 'bg-emerald-100 text-emerald-600') : (isDarkMode ? 'bg-slate-800 text-slate-600' : 'bg-slate-100 text-slate-400')}`}>
+                              {lastRec?.isKhatam ? 'YA' : 'TIDAK'}
+                            </span>
+                          </td>
+                          <td className={`px-4 py-4 text-center text-[10px] font-bold ${isDarkMode ? 'text-slate-500' : 'text-slate-500'} uppercase tracking-widest`}>{s.KELAS}</td>
+                        </tr>
+                      );
+                    });
+                  })()}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className={`py-40 text-center ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-100'} rounded-[4rem] border-2 border-dashed`}>
+             <div className={`w-20 h-20 ${isDarkMode ? 'bg-slate-800' : 'bg-slate-50'} rounded-full flex items-center justify-center mx-auto mb-6`}>
+                <LayoutGrid className={isDarkMode ? 'text-slate-700' : 'text-slate-200'} size={32} />
+             </div>
+             <h3 className={`font-black ${isDarkMode ? 'text-white' : 'text-slate-900'} text-sm uppercase tracking-tight`}>Sila Pilih Kelas Terlebih Dahulu</h3>
+             <p className={`text-[10px] font-bold ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} uppercase mt-2 tracking-widest`}>Pilih kelas di bahagian atas untuk memaparkan data bacaan</p>
+          </div>
+        )
+      )}
     </div>
   );
-}
+};
+
+export default Reports;

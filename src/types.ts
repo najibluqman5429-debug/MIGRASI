@@ -1,31 +1,41 @@
+
+export type ReadingType = 'Iqra 1' | 'Iqra 2' | 'Iqra 3' | 'Iqra 4' | 'Iqra 5' | 'Iqra 6' | 'Al-Quran';
+export type ReadingStatus = 'LANCAR' | 'KURANG LANCAR' | 'ULANG SEMULA' | 'TIDAK DINYATAKAN';
+
 export interface Student {
-  id: string;
-  name: string;
-  class: string;
-  year: number; // 1-6
-  isArchived: boolean;
-  isKhatam: boolean;
-  lastReading?: ReadingRecord;
+  ID_MURID: string;      // Format M0001
+  NAMA_MURID: string;
+  KELAS: string;
+  TAHAP: number;         // Tahun 1-6
+  STATUS_MURID: 'AKTIF' | 'TIDAK_AKTIF'; 
+  EMEL_DELIMA?: string;
 }
 
-export type ReadingType = 'IQRA' | 'QURAN';
-
 export interface ReadingRecord {
-  studentId: string;
-  timestamp: number;
-  type: ReadingType;
-  level: string; // "Iqra 1", "Juz 1", etc.
-  page: number;
-  note?: string;
+  id: string;
+  studentId: string;     
+  studentName: string; 
+  className: string;   
+  readingType: ReadingType;
+  readingStatus?: ReadingStatus;
+  page: string;
+  juzuk?: number;
+  isKhatam: boolean;
+  notes?: string;
+  timestamp: string;
   teacherId: string;
 }
 
-export interface AppState {
-  students: Student[];
-  records: ReadingRecord[];
-  gasUrl: string;
-  lastSync: number;
-  isDarkMode: boolean;
+export interface ClassOption {
+  id: string;
+  name: string;
+  grade: number;
 }
 
-export const ADMIN_PASSWORD = "SERQI789";
+export interface CloudConfig {
+  isEnabled: boolean;
+  projectUrl: string;
+  appUrl?: string;
+  apiKey: string;
+  lastSync: string | null;
+}

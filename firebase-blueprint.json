@@ -1,0 +1,48 @@
+{
+  "entities": {
+    "Student": {
+      "title": "Student",
+      "description": "Maklumat murid untuk sistem SERQI",
+      "type": "object",
+      "properties": {
+        "ID_MURID": { "type": "string", "description": "ID unik murid (e.g. M0001)" },
+        "NAMA_MURID": { "type": "string", "description": "Nama penuh murid" },
+        "KELAS": { "type": "string", "description": "Nama kelas" },
+        "TAHAP": { "type": "number", "description": "Tahun persekolahan (1-6)" },
+        "STATUS_MURID": { "type": "string", "enum": ["AKTIF", "TIDAK_AKTIF"] },
+        "EMEL_DELIMA": { "type": "string", "description": "Emel MOE Digital Learning untuk log masuk ibu bapa" }
+      },
+      "required": ["ID_MURID", "NAMA_MURID", "KELAS", "TAHAP", "STATUS_MURID"]
+    },
+    "ReadingRecord": {
+      "title": "Reading Record",
+      "description": "Rekod bacaan murid",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "className": { "type": "string" },
+        "readingType": { "type": "string" },
+        "readingStatus": { "type": "string" },
+        "page": { "type": "string" },
+        "juzuk": { "type": "number" },
+        "isKhatam": { "type": "boolean" },
+        "notes": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "teacherId": { "type": "string" }
+      },
+      "required": ["id", "studentId", "readingType", "page", "isKhatam", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/students/{studentId}": {
+      "schema": "Student",
+      "description": "Koleksi data murid"
+    },
+    "/records/{recordId}": {
+      "schema": "ReadingRecord",
+      "description": "Koleksi rekod bacaan semua murid"
+    }
+  }
+}

@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Helper Primitives
+    function isSignedIn() { return request.auth != null; }
+    function isVerified() { return isSignedIn(); } // Relaxed: We trust signed-in Google accounts in this context
+    function isAdmin() { 
+      return isSignedIn() && (
+        request.auth.token.get('email', '').lower() == 'najibluqman5429@gmail.com' || 
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+
+    // --- Students Collection ---
+    match /students/{studentId} {
+      function isValidStudent(data) {
+        return data.ID_MURID is string && data.ID_MURID.size() <= 20 &&
+               data.NAMA_MURID is string && data.NAMA_MURID.size() <= 100 &&
+               data.KELAS is string && data.KELAS.size() <= 20 &&
+               data.TAHAP is int && data.TAHAP >= 1 && data.TAHAP <= 6 &&
+               data.STATUS_MURID in ['AKTIF', 'TIDAK_AKTIF'] &&
+               (data.get('EMEL_DELIMA', '') is string && data.get('EMEL_DELIMA', '').size() <= 100);
+      }
+
+      allow read: if true; // Open read for lookup flow
+      
+      allow create: if isAdmin() && 
+                      isValidId(studentId) && 
+                      isValidStudent(incoming()) &&
+                      incoming().ID_MURID == studentId;
+      
+      allow update: if isAdmin() && 
+                      isValidStudent(incoming()) &&
+                      incoming().ID_MURID == existing().ID_MURID; // Immutable ID
+      
+      allow delete: if isAdmin();
+    }
+
+    // --- Records Collection ---
+    match /records/{recordId} {
+      function isValidRecord(data) {
+        return data.id is string && 
+               data.studentId is string &&
+               data.readingType is string && 
+               data.page is string && 
+               data.isKhatam is bool &&
+               data.timestamp is string &&
+               (data.get('readingStatus', '') is string) &&
+               (data.get('notes', '') is string) &&
+               (data.get('teacherId', '') is string) &&
+               (data.get('studentName', '') is string) &&
+               (data.get('className', '') is string) &&
+               (data.get('juzuk', 1) is int);
+      }
+
+      // Allow read for everyone to support the ID login flow (ID acts as the secret)
+      allow read: if true; 
+      
+      allow create: if isVerified() && isValidRecord(incoming()) && isValidId(recordId);
+      allow update: if isVerified() && isValidRecord(incoming());
+      allow delete: if isAdmin();
+    }
+    
+    // --- Admins Collection ---
+    match /admins/{adminId} {
+      allow read: if isVerified();
+      allow write: if false; // Only manageable via console
+    }
+  }
+}
